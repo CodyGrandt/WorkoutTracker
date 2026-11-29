@@ -1,6 +1,7 @@
 """Procedural 30-day bench-press training logs with accumulated physiological fatigue.
 
-Each lifter (baseline from OpenPowerlifting) trains Mon/Wed/Fri for 30 days. A hidden
+Each lifter (baseline from OpenPowerlifting) trains 2-4 days per week, occasionally
+missing a session, for 30 days, so rest between sessions varies from 1 to 6+ days. A hidden
 fatigue state F rises with each session's hard volume and decays exponentially
 between sessions; it lowers the lifter's working capacity, which shows up in the
 observable features (reps achieved per set, RPE, rep drop-off).
@@ -14,7 +15,8 @@ import numpy as np
 import pandas as pd
 
 DAYS = 30
-TRAINING_WEEKDAYS = (0, 2, 4)  # Mon / Wed / Fri
+WEEKLY_SCHEDULES = {2: (0, 3), 3: (0, 2, 4), 4: (0, 1, 3, 4)}  # weekday offsets per sessions/week
+MISSED_SESSION_PROB = 0.1
 FATIGUE_DECAY_PER_DAY = 0.80
 FATIGUE_CAPACITY_COST = 0.15  # fractional capacity lost per unit of fatigue
 REPS_IN_RESERVE_TARGET = 2  # RPE 8
@@ -46,7 +48,9 @@ def round_to_plate(kg: float) -> float:
 
 def simulate_lifter(lifter: pd.Series, lifter_id: int, rng: np.random.Generator) -> list[dict]:
     one_rm = float(lifter["bench_1rm_baseline"])
-    training_days = [d for d in range(DAYS + 7) if d % 7 in TRAINING_WEEKDAYS]
+    weekdays = WEEKLY_SCHEDULES[int(rng.choice([2, 3, 3, 4]))]
+    # Calendar extends past DAYS so the last logged session still has a "next session".
+    training_days = [d for d in range(DAYS + 21) if d % 7 in weekdays and rng.random() >= MISSED_SESSION_PROB]
     # Lifter "personality": how hard they push and how much volume they do.
     planned_reps = int(rng.integers(5, 11))
     base_sets = int(rng.integers(3, 6))
@@ -78,7 +82,7 @@ def simulate_lifter(lifter: pd.Series, lifter_id: int, rng: np.random.Generator)
         rel_volume = volume / one_rm
 
         fatigue_after = fatigue + 0.025 * rel_volume * (mean_rpe / 8.0) ** 2
-        next_day = training_days[training_days.index(day) + 1]
+        next_day = training_days[i + 1]
         fatigue_next = fatigue_after * FATIGUE_DECAY_PER_DAY ** (next_day - day)
         next_capacity = one_rm * (1.0 - FATIGUE_CAPACITY_COST * fatigue_next) * (1.0 + PROGRESSION_PER_SESSION * (i + 1))
         target = load_for_reps(next_capacity, TARGET_REPS + REPS_IN_RESERVE_TARGET)
@@ -94,6 +98,7 @@ def simulate_lifter(lifter: pd.Series, lifter_id: int, rng: np.random.Generator)
                 "sex_binary": int(lifter["sex_binary"]),
                 "bench_1rm_baseline": one_rm,
                 "load_kg": load,
+                "days_until_next": next_day - day,
                 "sets": n_sets,
                 "reps": "-".join(map(str, reps)),
                 "session_volume_kg": volume,

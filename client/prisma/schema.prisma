@@ -7,25 +7,41 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// Everything is stored in kilograms (the model's units); the UI converts to pounds for display.
 model User {
-  id                 Int          @id @default(autoincrement())
-  email              String       @unique
-  sexBinary          Int // 1 = male, 0 = female
-  age                Int
-  bodyweightKg       Float
-  benchBaseline1rmKg Float
-  logs               WorkoutLog[]
+  id           Int              @id @default(autoincrement())
+  email        String           @unique
+  sexBinary    Int // 1 = male, 0 = female
+  age          Int
+  bodyweightKg Float
+  bench1rmKg   Float
+  sessions     WorkoutSession[]
 }
 
-model WorkoutLog {
-  id              Int      @id @default(autoincrement())
-  userId          Int
-  user            User     @relation(fields: [userId], references: [id])
-  date            DateTime
-  exercise        String // "Bench Press" | "Incline Bench Press"
-  sessionVolumeKg Float
-  meanRpe         Float
-  fatigueDropOff  Float // % rep drop, set 1 -> final set
+model WorkoutSession {
+  id               Int          @id @default(autoincrement())
+  userId           Int
+  user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date             DateTime     @db.Date
+  loadKg           Float // working weight (heaviest set)
+  sessionVolumeKg  Float // sum of weight x reps
+  meanRpe          Float
+  fatigueDropOff   Float // % rep drop, set 1 -> final set
+  daysUntilNext    Int // planned rest before the next bench session
+  prescribedLoadKg Float? // MLPRegressor output, if inference was run before saving
+  volumeClassId    Int? // MLPClassifier output: 0 Under / 1 Optimal / 2 Excessive
+  createdAt        DateTime     @default(now())
+  sets             WorkoutSet[]
 
-  @@index([userId, date])
+  @@unique([userId, date])
+}
+
+model WorkoutSet {
+  id        Int            @id @default(autoincrement())
+  sessionId Int
+  session   WorkoutSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  order     Int
+  weightKg  Float
+  reps      Int
+  rpe       Float
 }

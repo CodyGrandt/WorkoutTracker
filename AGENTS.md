@@ -2,21 +2,26 @@
 
 ## 1. Architecture & Repository Structure
 This project is a decoupled full-stack monorepo:
-- `/client`: Next.js (TypeScript, Tailwind CSS, Recoil, Prisma ORM). Handles UI and state management. Currently the browser calls the inference server directly at `http://localhost:8000/predict`; PostgreSQL persistence and a Next.js proxy route are planned (schema + seed exist but are not yet wired into the app).
+- `/client`: Next.js (TypeScript, Tailwind CSS, Recoil, Prisma ORM). UI, state management, and PostgreSQL persistence. The browser only talks to Next.js:
+  - `app/api/predict` proxies to the inference server (`INFERENCE_URL`, default `http://127.0.0.1:8000`); `app/api/health` reports both services.
+  - `app/api/state` (profile + last 30 days of sessions), `app/api/profile`, `app/api/sessions` (save; aggregates recomputed server-side), `app/api/sessions/[id]` (delete).
+  - `lib/` holds code shared by routes and browser: `types.ts` (DTOs + inference contract mirroring Pydantic), `validate.ts` (runtime guards, model-domain bounds), `features.ts` (session aggregates, same formulas as `server/simulate.py`), `dates.ts`.
+  - The model's history input is derived from saved sessions: up to 3 sessions in the 14 days before the session date.
 - `/server`: Python 3.10+ (FastAPI, Uvicorn, Pydantic, Scikit-Learn, Pandas, NumPy, Joblib). Handles dataset preprocessing, synthetic fatigue generation, model training, `.pkl` serialization, and asynchronous inference endpoints.
 - `/server/data`: Raw OpenPowerlifting CSV subsets and procedurally generated time-series fatigue logs.
 - `/server/models`: Serialized Joblib artifacts (`mlp_regressor.pkl`, `mlp_classifier.pkl`, `scaler.pkl`).
 
 ## 2. Domain & Terminology Rules
 - **NO "AI" Buzzwords:** Never label components, variables, or UI text as "AI". Use `inference`, `mlp`, `neural_network`, or `function_approximator`.
-- **Function Approximation Framing:** The regression model maps current input vectors (`bodyweight_kg`, `age`, `sex_binary`, `bench_1rm_baseline`, `session_volume_kg`, `mean_rpe`, `fatigue_drop_off` — % rep loss from set 1 to the final set) to a continuous output (`prescribed_load_kg`: the load for a top set of 5 reps @ RPE 8 next session). The classifier maps the same vector to `volume_class_id` 0/1/2 (Under-Stimulated / Optimal Hypertrophy / Excessive Fatigue / Junk Volume).
+- **Function Approximation Framing:** The regression model maps the lifter's current state to a continuous output. Inputs are defined once in `server/features.py` (19 features): the current session (`bodyweight_kg`, `age`, `sex_binary`, `bench_1rm_baseline`, `session_volume_kg`, `mean_rpe`, `fatigue_drop_off` — % rep loss from set 1 to the final set) plus training history (`load_kg`, `days_until_next`, `n_prior_sessions`, and `prev{1..3}_volume_kg / _mean_rpe / _days_ago` for the last three sessions; missing sessions use volume 0, RPE 0, 14 days ago). The output is `prescribed_load_kg`: the load for a top set of 5 reps @ RPE 8 at the next session. The classifier maps the same vector to `volume_class_id` 0/1/2 (Under-Stimulated / Optimal Hypertrophy / Excessive Fatigue / Junk Volume).
 - **Honest Metrics:** The target scales with 1RM, so report error as % of 1RM and R² on load/1RM, alongside the 1RM×k, linear, and feature-only-rule baselines — not absolute R².
 
 ## 3. Coding Standards
 ### Frontend (`/client`)
 - **TypeScript:** Strict mode enabled. No `any` types. Match frontend interfaces exactly to backend Pydantic schemas.
 - **State Management:** Use Recoil atoms and selectors for active workout logging (adding/removing sets, updating reps/weight/RPE dynamically).
-- **Database:** Use Prisma ORM with PostgreSQL. Always maintain a working `prisma/seed.ts` that seeds 30 days of realistic workout history for the demo user.
+- **Database:** Use Prisma ORM with PostgreSQL; store kilograms (model units) and convert to pounds only in the UI. Always maintain a working `prisma/seed.ts` that seeds 30 days of realistic workout history for the demo user (it also scores the seeded sessions through the inference service when that is running).
+- **Units:** The UI is in pounds; everything sent to the inference service or stored is in kilograms.
 
 ### Backend (`/server`)
 - **Validation:** Every FastAPI endpoint must use explicit `Pydantic` `BaseModel` schemas for request bodies and responses.
@@ -31,13 +36,17 @@ This project is a decoupled full-stack monorepo:
 - Install deps: `pip install -r requirements.txt`
 - Download + filter OpenPowerlifting (first time; ~170 MB download, cached in the temp dir): `python prepare_data.py`
   - Without this step `train_pipeline.py` falls back to a synthetic baseline and says so.
-- Run simulation, training, evaluation & serialization (~30 s; writes `models/` and `reports/`): `python train_pipeline.py`
+- Run simulation, training, evaluation & serialization (~40 s; writes `models/` and `reports/`): `python train_pipeline.py`
+- Prelim 2 experiments — feature ablation, 5-seed robustness, hyperparameter sweep (several minutes; writes `reports/experiments.json`, `reports/ablation.png`; does not change the served models): `python experiments.py`
 - Start FastAPI server: `uvicorn main:app --reload --port 8000`
 
 ### Frontend (`cd client`)
 - Install deps: `npm install`
 - Type-check: `npm run typecheck`
 - Start Next.js dev server: `npm run dev`
-- Database (not yet used by the app; requires a running PostgreSQL matching `DATABASE_URL` in `client/.env`):
-  - Push Prisma schema: `npx prisma db push`
-  - Seed 30-day demo data: `npx prisma db seed`
+- Database (local PostgreSQL via `embedded-postgres`, no system install; data in `%LOCALAPPDATA%\workouttracker\pgdata`, outside OneDrive):
+  - Start it (leave running): `npm run db`
+  - Create tables + seed 30 days of history (first time, or to reset the demo; start the inference server first so seeded sessions get scored): `npm run db:setup`
+  - Stop a database left running after its terminal closed: `npm run db:stop`
+- Copy `client/.env.example` to `client/.env` on a fresh clone (`DATABASE_URL`, `INFERENCE_URL`).
+- Run order for the full app: `npm run db` → `uvicorn main:app --port 8000` (in `server/`) → `npm run dev` → http://localhost:3000

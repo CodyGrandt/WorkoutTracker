@@ -1,184 +1,96 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRecoilState, useRecoilValue } from "recoil";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRecoilState, useRecoilValue, useSetRecoilState } from "recoil";
+import { addDays, daysBetween, todayIso } from "../lib/dates";
+import type { NewSessionRequest, PredictResponse, Profile, SavedSession } from "../lib/types";
+import { describeError, isAppStateResponse, isPredictResponse, isProfile } from "../lib/validate";
+import HistoryPanel from "./components/HistoryPanel";
+import PrescriptionPanel from "./components/PrescriptionPanel";
+import ProfileCard from "./components/ProfileCard";
+import SessionCard from "./components/SessionCard";
+import StatusBar from "./components/StatusBar";
 import {
-  type NumericSetField,
-  type PredictResponse,
-  PROFILE_FIELDS,
-  SET_FIELDS,
+  daysUntilNextState,
   kgToLb,
+  lbToKg,
   payloadState,
   profileState,
-  sessionFeaturesState,
+  sessionDateState,
+  sessionsState,
   setsState,
   validationErrorsState,
 } from "./state";
 
-const INFERENCE_URL = "http://localhost:8000/predict";
-const INPUT_CLASS = "w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5";
-const CARD_CLASS = "rounded-lg border border-slate-800 bg-slate-900/60 p-4";
+const roundTo = (x: number, step: number) => Math.round(x / step) * step;
 
-// A cleared number input becomes NaN (not 0) so validation can flag it instead of sending a wrong value.
-const parseNumber = (raw: string): number => (raw.trim() === "" ? Number.NaN : Number(raw));
-const displayNumber = (value: number): number | string => (Number.isNaN(value) ? "" : value);
-const formatFeature = (value: number, suffix = ""): string =>
-  Number.isFinite(value) ? `${value.toLocaleString("en-US")}${suffix}` : "—";
-
-function isPredictResponse(value: unknown): value is PredictResponse {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.prescribed_load_kg === "number" &&
-    typeof v.volume_class_id === "number" &&
-    typeof v.volume_class_label === "string" &&
-    typeof v.inference_time_ms === "number"
-  );
-}
-
-// FastAPI 422 bodies look like {"detail": [{"loc": [..., "field"], "msg": "..."}]}.
-function describeError(status: number, body: unknown): string {
-  if (typeof body === "object" && body !== null && Array.isArray((body as { detail?: unknown }).detail)) {
-    const details = (body as { detail: { loc?: unknown[]; msg?: string }[] }).detail;
-    return details.map((d) => `${String(d.loc?.[d.loc.length - 1] ?? "input")}: ${d.msg ?? "invalid"}`).join("; ");
-  }
-  return `Inference service returned ${status}`;
-}
-
-function ProfileCard() {
-  const [profile, setProfile] = useRecoilState(profileState);
-  return (
-    <section className={CARD_CLASS}>
-      <h2 className="mb-3 font-medium">Lifter profile</h2>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {PROFILE_FIELDS.map(({ key, label, step, min, max }) => (
-          <label key={key} className="text-sm text-slate-300">
-            {label}
-            <input
-              type="number"
-              step={step}
-              min={min}
-              max={max}
-              value={displayNumber(profile[key])}
-              onChange={(e) => setProfile({ ...profile, [key]: parseNumber(e.target.value) })}
-              className={`mt-1 ${INPUT_CLASS}`}
-            />
-          </label>
-        ))}
-        <label className="text-sm text-slate-300">
-          Sex
-          <select
-            value={profile.sex_binary}
-            onChange={(e) => setProfile({ ...profile, sex_binary: Number(e.target.value) === 1 ? 1 : 0 })}
-            className={`mt-1 ${INPUT_CLASS}`}
-          >
-            <option value={1}>Male</option>
-            <option value={0}>Female</option>
-          </select>
-        </label>
-      </div>
-    </section>
-  );
-}
-
-function SetLogger() {
-  const [sets, setSets] = useRecoilState(setsState);
-
-  const updateSet = (id: number, key: NumericSetField, value: number) =>
-    setSets(sets.map((s) => (s.id === id ? { ...s, [key]: value } : s)));
-
-  const addSet = () => {
-    const last = sets[sets.length - 1];
-    const nextId = sets.reduce((max, s) => Math.max(max, s.id), 0) + 1;
-    setSets([...sets, { ...last, id: nextId }]);
-  };
-
-  return (
-    <section className={CARD_CLASS}>
-      <h2 className="mb-3 font-medium">Bench press sets</h2>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-left text-slate-400">
-            <tr>
-              <th className="pb-2 pr-2">Set</th>
-              {SET_FIELDS.map((f) => (
-                <th key={f.key} className="pb-2 pr-2">{f.label}</th>
-              ))}
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {sets.map((s, i) => (
-              <tr key={s.id}>
-                <td className="py-1 pr-2 text-slate-400">{i + 1}</td>
-                {SET_FIELDS.map(({ key, step, min, max }) => (
-                  <td key={key} className="py-1 pr-2">
-                    <input
-                      type="number"
-                      step={step}
-                      min={min}
-                      max={max}
-                      value={displayNumber(s[key])}
-                      onChange={(e) => updateSet(s.id, key, parseNumber(e.target.value))}
-                      className={INPUT_CLASS}
-                    />
-                  </td>
-                ))}
-                <td className="py-1">
-                  <button
-                    type="button"
-                    onClick={() => setSets(sets.filter((x) => x.id !== s.id))}
-                    disabled={sets.length <= 1}
-                    className="rounded px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-red-400 disabled:opacity-30"
-                    aria-label={`Remove set ${i + 1}`}
-                  >
-                    ✕
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <button
-        type="button"
-        onClick={addSet}
-        className="mt-3 rounded border border-slate-700 px-3 py-1.5 text-sm hover:bg-slate-800"
-      >
-        + Add set
-      </button>
-    </section>
-  );
-}
-
-function DerivedFeatures() {
-  const f = useRecoilValue(sessionFeaturesState);
-  const items = [
-    { label: "Session volume", value: formatFeature(f.session_volume_lb, " lb") },
-    { label: "Mean RPE", value: Number.isFinite(f.mean_rpe) ? f.mean_rpe.toFixed(2) : "—" },
-    { label: "Rep drop-off (set 1 → last)", value: formatFeature(f.fatigue_drop_off, "%") },
-  ];
-  return (
-    <section className={CARD_CLASS}>
-      <h2 className="mb-3 font-medium">Derived input features</h2>
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {items.map((it) => (
-          <div key={it.label}>
-            <dt className="text-xs uppercase text-slate-400">{it.label}</dt>
-            <dd className="text-lg font-semibold">{it.value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
+// Where the next session lands: today if the last logged session is in the past, otherwise the planned date.
+function defaultSessionDate(sessions: SavedSession[]): string {
+  const last = sessions[sessions.length - 1];
+  if (!last) return todayIso();
+  const today = todayIso();
+  return daysBetween(last.date, today) >= 1 ? today : addDays(last.date, last.daysUntilNext);
 }
 
 export default function Home() {
   const payload = useRecoilValue(payloadState);
   const validationErrors = useRecoilValue(validationErrorsState);
+  const [profile, setProfile] = useRecoilState(profileState);
+  const [sessions, setSessions] = useRecoilState(sessionsState);
+  const [sessionDate, setSessionDate] = useRecoilState(sessionDateState);
+  const daysUntilNext = useRecoilValue(daysUntilNextState);
+  const sets = useRecoilValue(setsState);
+  const setSets = useSetRecoilState(setsState);
+
+  const [loaded, setLoaded] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
   const [result, setResult] = useState<PredictResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Load profile + history from PostgreSQL once.
+  useEffect(() => {
+    fetch("/api/state", { cache: "no-store" })
+      .then(async (res) => {
+        const body: unknown = await res.json().catch(() => null);
+        if (!res.ok || !isAppStateResponse(body)) throw new Error(describeError(res.status, body));
+        setProfile({
+          bodyweight_lb: Math.round(kgToLb(body.profile.bodyweightKg)),
+          age: body.profile.age,
+          sex_binary: body.profile.sexBinary,
+          bench_1rm_lb: roundTo(kgToLb(body.profile.bench1rmKg), 5),
+        });
+        setSessions(body.sessions);
+        setSessionDate(defaultSessionDate(body.sessions));
+        const last = body.sessions[body.sessions.length - 1];
+        if (last) setSets(last.sets.map((s, i) => ({ id: i + 1, weightLb: roundTo(kgToLb(s.weightKg), 2.5), reps: s.reps, rpe: s.rpe })));
+      })
+      .catch((err: unknown) => setDbError(err instanceof Error ? err.message : "Could not load saved data."))
+      .finally(() => setLoaded(true));
+  }, [setProfile, setSessions, setSessionDate, setSets]);
+
+  // Persist profile edits (debounced) once the initial load is done.
+  const firstProfile = useRef(true);
+  useEffect(() => {
+    if (!loaded || dbError) return;
+    if (firstProfile.current) {
+      firstProfile.current = false;
+      return;
+    }
+    const body: Profile = {
+      bodyweightKg: lbToKg(profile.bodyweight_lb),
+      age: profile.age,
+      sexBinary: profile.sex_binary,
+      bench1rmKg: lbToKg(profile.bench_1rm_lb),
+    };
+    if (!isProfile(body)) return;
+    const timer = setTimeout(() => {
+      void fetch("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [profile, loaded, dbError]);
 
   // Any input change invalidates the previous prescription.
   useEffect(() => {
@@ -186,75 +98,116 @@ export default function Home() {
     setError(null);
   }, [payload]);
 
-  async function runInference() {
+  const runInference = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await fetch(INFERENCE_URL, {
+      const res = await fetch("/api/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const body: unknown = await res.json().catch(() => null);
       if (!res.ok) throw new Error(describeError(res.status, body));
-      if (!isPredictResponse(body)) throw new Error("Unexpected response from inference service");
+      if (!isPredictResponse(body)) throw new Error("Unexpected response from the inference service.");
       setResult(body);
     } catch (err) {
       setResult(null);
-      setError(err instanceof Error ? err.message : "Request failed");
+      setError(err instanceof Error ? err.message : "Request failed.");
     } finally {
       setLoading(false);
     }
-  }
+  }, [payload]);
+
+  // Save today's session with its prescription, then move to the planned next session.
+  const saveSession = useCallback(async () => {
+    if (!result || validationErrors.length > 0) return;
+    setSaving(true);
+    setError(null);
+    const body: NewSessionRequest = {
+      date: sessionDate,
+      daysUntilNext,
+      sets: sets.map((s) => ({ weightKg: lbToKg(s.weightLb), reps: s.reps, rpe: s.rpe })),
+      prescribedLoadKg: result.prescribed_load_kg,
+      volumeClassId: result.volume_class_id,
+    };
+    try {
+      const res = await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const saved: unknown = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(describeError(res.status, saved));
+      setSessions((prev) => [...prev, saved as SavedSession].sort((a, b) => a.date.localeCompare(b.date)));
+      setSessionDate(addDays(sessionDate, daysUntilNext));
+      setNotice(`Saved. Now logging the session planned for ${daysUntilNext} day${daysUntilNext === 1 ? "" : "s"} later.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the session.");
+    } finally {
+      setSaving(false);
+    }
+  }, [result, validationErrors, sessionDate, daysUntilNext, sets, setSessions, setSessionDate]);
+
+  const deleteSession = useCallback(
+    async (id: number) => {
+      const res = await fetch(`/api/sessions/${id}`, { method: "DELETE" });
+      if (!res.ok) return setError("Could not delete the session.");
+      const removed = sessions.find((s) => s.id === id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (removed) setSessionDate(removed.date);
+      setNotice("Removed the most recent session.");
+    },
+    [sessions, setSessions, setSessionDate],
+  );
 
   return (
-    <main className="mx-auto max-w-3xl space-y-4 px-4 py-8">
-      <header>
-        <h1 className="text-2xl font-semibold">Strength &amp; Volume Optimization Engine</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Log a bench session. The MLP function approximator maps your current state to a prescribed load for the
-          next session, and the MLP classifier scores the session.
-        </p>
+    <div className="mx-auto max-w-7xl px-4 pb-16 pt-8 sm:px-6 lg:px-8">
+      <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-400/10 ring-1 ring-emerald-400/30">
+            <svg viewBox="0 0 24 24" className="h-6 w-6 text-emerald-300" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden>
+              <path d="M6.5 6.5v11M17.5 6.5v11M3 9.5v5M21 9.5v5M6.5 12h11" strokeLinecap="round" />
+            </svg>
+          </div>
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-zinc-50 sm:text-2xl">Strength &amp; Volume Optimization Engine</h1>
+            <p className="text-sm text-zinc-400">
+              An MLP function approximator maps your current state and training history to next session&apos;s bench load.
+            </p>
+          </div>
+        </div>
+        <StatusBar />
       </header>
 
-      <ProfileCard />
-      <SetLogger />
-      <DerivedFeatures />
-
-      {validationErrors.length > 0 && (
-        <ul className="list-inside list-disc rounded border border-amber-700 bg-amber-950 p-3 text-sm text-amber-200">
-          {validationErrors.map((msg) => (
-            <li key={msg}>{msg}</li>
-          ))}
-        </ul>
+      {dbError && (
+        <p className="mb-6 rounded-xl border border-amber-400/20 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+          {dbError} Inference still works, but without saved history.
+        </p>
+      )}
+      {notice && (
+        <p className="mb-6 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-200">{notice}</p>
       )}
 
-      <button
-        type="button"
-        onClick={runInference}
-        disabled={loading || validationErrors.length > 0}
-        className="w-full rounded bg-emerald-600 px-4 py-2 font-medium hover:bg-emerald-500 disabled:opacity-50"
-      >
-        {loading ? "Running inference..." : "Run inference"}
-      </button>
-
-      {error && <p className="rounded border border-red-700 bg-red-950 p-3 text-sm text-red-300">{error}</p>}
-
-      {result && (
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className={CARD_CLASS}>
-            <p className="text-xs uppercase text-slate-400">MLPRegressor: next-session target</p>
-            <p className="mt-1 text-3xl font-bold">{kgToLb(result.prescribed_load_kg).toFixed(1)} lb</p>
-            <p className="text-xs text-slate-400">top set of 5 reps @ RPE 8</p>
+      {/* Mobile order: profile, session, prescription, history. Desktop: prescription pinned in the right column. */}
+      <div className={`grid grid-cols-1 gap-6 lg:grid-cols-12 ${loaded ? "" : "animate-pulse opacity-60"}`}>
+        <div className="space-y-6 lg:col-span-7">
+          <ProfileCard />
+          <SessionCard />
+        </div>
+        <div className="lg:col-span-5 lg:row-span-2">
+          <div className="lg:sticky lg:top-6">
+            <PrescriptionPanel
+              result={result}
+              error={error}
+              loading={loading}
+              saving={saving}
+              onRun={runInference}
+              onSave={saveSession}
+            />
           </div>
-          <div className={CARD_CLASS}>
-            <p className="text-xs uppercase text-slate-400">MLPClassifier: workout score</p>
-            <p className="mt-1 text-xl font-bold">{result.volume_class_label}</p>
-            <p className="text-xs text-slate-400">class {result.volume_class_id}</p>
-          </div>
-          <p className="text-xs text-slate-500 sm:col-span-2">Inference time: {result.inference_time_ms} ms</p>
-        </section>
-      )}
-    </main>
+        </div>
+        <div className="lg:col-span-7">
+          <HistoryPanel onDelete={deleteSession} />
+        </div>
+      </div>
+    </div>
   );
 }
