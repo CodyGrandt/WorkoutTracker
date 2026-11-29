@@ -50,3 +50,12 @@ This project is a decoupled full-stack monorepo:
   - Stop a database left running after its terminal closed: `npm run db:stop`
 - Copy `client/.env.example` to `client/.env` on a fresh clone (`DATABASE_URL`, `INFERENCE_URL`).
 - Run order for the full app: `npm run db` → `uvicorn main:app --port 8000` (in `server/`) → `npm run dev` → http://localhost:3000
+
+## 5. Deployment (live)
+- **Web app:** https://workout-tracker-ashen-xi.vercel.app — Vercel project `workout-tracker` (root `client/`, Next.js).
+- **Inference microservice:** https://workout-tracker-inference.vercel.app (`/health`, `/predict`, `/docs`) — Vercel project `workout-tracker-inference` (root `server/`, FastAPI on Python 3.12; installs only `server/requirements.txt`; `.vercelignore` drops training code and data).
+- **Database:** Supabase project `workout-tracker` (us-east-1). The app connects as the dedicated `prisma` role through the transaction pooler (`aws-2-us-east-1.pooler.supabase.com:6543`, `?pgbouncer=true&connection_limit=1`); schema changes and seeding use the session pooler (port 5432). RLS is enabled with no policies so Supabase's public Data API cannot reach the tables.
+- **Env vars (Vercel `workout-tracker`):** `DATABASE_URL` (sensitive), `INFERENCE_URL`. No secrets are committed.
+- **Deploys:** every push to `master` redeploys both projects. Retrained models (`server/models/*.pkl`) ship with the next push; keep `scikit-learn` pinned in `requirements.txt` to the version that produced them.
+- **Reset the live demo data:** from `client/`, with the local inference server running, run `npx prisma db seed` with `DATABASE_URL` set to the session-pooler URL.
+
