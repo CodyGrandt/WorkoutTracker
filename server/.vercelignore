@@ -1,0 +1,11 @@
+# Vercel deploys only the inference service: main.py, features.py and models/.
+venv/
+__pycache__/
+data/
+reports/
+experiments.py
+modeling.py
+prepare_data.py
+simulate.py
+train_pipeline.py
+requirements-dev.txt

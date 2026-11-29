@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "db": "node scripts/db.mjs",
     "db:setup": "prisma db push && prisma db seed",
-    "db:stop": "node scripts/db.mjs stop"
+    "db:stop": "node scripts/db.mjs stop",
+    "postinstall": "prisma generate"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

@@ -33,7 +33,7 @@ This project is a decoupled full-stack monorepo:
 - Create venv (first time): `python -m venv venv`
 - Activate venv (Windows PowerShell): `.\venv\Scripts\Activate.ps1` (if blocked: `Set-ExecutionPolicy -Scope Process Bypass`)
 - Activate venv (Git Bash / MINGW64): `source venv/Scripts/activate`
-- Install deps: `pip install -r requirements.txt`
+- Install deps: `pip install -r requirements-dev.txt` (`requirements.txt` alone is the deployed inference runtime)
 - Download + filter OpenPowerlifting (first time; ~170 MB download, cached in the temp dir): `python prepare_data.py`
   - Without this step `train_pipeline.py` falls back to a synthetic baseline and says so.
 - Run simulation, training, evaluation & serialization (~40 s; writes `models/` and `reports/`): `python train_pipeline.py`
