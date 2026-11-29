@@ -10,7 +10,7 @@ export async function POST(req: Request) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(20_000), // first request after idle includes the Python cold start
       cache: "no-store",
     });
     return new NextResponse(await res.text(), { status: res.status, headers: { "Content-Type": "application/json" } });
